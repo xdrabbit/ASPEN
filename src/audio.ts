@@ -1,0 +1,128 @@
+// In-browser audio extraction with ffmpeg.wasm. The video file is MOUNTED
+// (WORKERFS reads the File lazily), never copied into wasm memory, so a
+// multi-hour multi-GB file works in a tab. Audio comes out in chunks small
+// enough for whisper-1's 25 MB upload cap.
+
+import { FFmpeg } from "@ffmpeg/ffmpeg";
+import { fetchFile, toBlobURL } from "@ffmpeg/util";
+import coreURL from "@ffmpeg/core?url";
+import wasmURL from "@ffmpeg/core/wasm?url";
+
+// WHISTLER's proven extraction settings (same as TAOS-LITE /video): 64 kbps
+// mono 16 kHz mp3 is plenty for speech recognition. 20-minute chunks come out
+// ~9.6 MB — comfortably under whisper's 25 MB cap.
+export const CHUNK_SECONDS = 1200;
+
+const MOUNT_DIR = "/mounted";
+
+let ffmpegSingleton: FFmpeg | null = null;
+
+async function getFFmpeg(onLog?: (line: string) => void): Promise<FFmpeg> {
+  if (ffmpegSingleton) return ffmpegSingleton;
+  const ffmpeg = new FFmpeg();
+  if (onLog) {
+    ffmpeg.on("log", ({ message }) => onLog(message));
+  }
+  // Single-threaded core: no SharedArrayBuffer, so no COOP/COEP headers
+  // needed — the built site works on any static host. toBlobURL keeps the
+  // worker same-origin even if assets end up on a CDN path.
+  await ffmpeg.load({
+    coreURL: await toBlobURL(coreURL, "text/javascript"),
+    wasmURL: await toBlobURL(wasmURL, "application/wasm")
+  });
+  ffmpegSingleton = ffmpeg;
+  return ffmpeg;
+}
+
+export interface AudioChunk {
+  /** Offset of this chunk's t=0 within the full video, in seconds. */
+  startSeconds: number;
+  bytes: Uint8Array;
+}
+
+/**
+ * Read the video's duration without ffmpeg: the <video> element's metadata
+ * loader handles MP4/MOV/WebM natively and doesn't touch wasm memory.
+ */
+export function probeDuration(file: File): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const video = document.createElement("video");
+    video.preload = "metadata";
+    video.onloadedmetadata = () => {
+      URL.revokeObjectURL(url);
+      resolve(Number.isFinite(video.duration) ? video.duration : 0);
+    };
+    video.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error("Could not read that file as a video."));
+    };
+    video.src = url;
+  });
+}
+
+/**
+ * Extract one CHUNK_SECONDS window of audio starting at startSeconds.
+ * Returns null when the window contains no meaningful audio (< 1 KB output),
+ * which the caller treats the same way TAOS-LITE does: a gap, not an error —
+ * unless it's the first chunk, where it means "no audio track".
+ */
+export async function extractAudioChunk(
+  file: File,
+  startSeconds: number,
+  onLog?: (line: string) => void
+): Promise<Uint8Array | null> {
+  const ffmpeg = await getFFmpeg(onLog);
+  const inputPath = await mountInput(ffmpeg, file);
+  const outName = `chunk-${startSeconds}.mp3`;
+  const args = [
+    "-hide_banner",
+    "-nostdin",
+    // -ss before -i: fast keyframe seek on the demuxer, essential for hour-3
+    // of a long file. Audio-only output, so keyframe imprecision is moot.
+    "-ss", String(startSeconds),
+    "-t", String(CHUNK_SECONDS),
+    "-i", inputPath,
+    "-vn",
+    "-acodec", "libmp3lame",
+    "-ab", "64k",
+    "-ar", "16000",
+    "-ac", "1",
+    "-y",
+    outName
+  ];
+  const code = await ffmpeg.exec(args);
+  if (code !== 0) {
+    throw new Error(`ffmpeg exited with code ${code} extracting audio at ${startSeconds}s.`);
+  }
+  const data = (await ffmpeg.readFile(outName)) as Uint8Array;
+  await ffmpeg.deleteFile(outName).catch(() => {});
+  if (data.length < 1024) return null;
+  return data;
+}
+
+// Mount (or fall back to copying) the input file once per FFmpeg instance.
+let mountedFor: File | null = null;
+let mountedPath = "";
+
+async function mountInput(ffmpeg: FFmpeg, file: File): Promise<string> {
+  if (mountedFor === file) return mountedPath;
+  if (mountedFor) {
+    await ffmpeg.unmount(MOUNT_DIR).catch(() => {});
+    if (mountedPath === "/input") await ffmpeg.deleteFile("/input").catch(() => {});
+    mountedFor = null;
+  }
+  try {
+    await ffmpeg.createDir(MOUNT_DIR).catch(() => {});
+    // WORKERFS: ffmpeg reads straight from the File on demand — no copy.
+    await ffmpeg.mount("WORKERFS" as never, { files: [file] } as never, MOUNT_DIR);
+    mountedPath = `${MOUNT_DIR}/${file.name}`;
+  } catch {
+    // Fallback: copy into wasm memory. Fine for phone-sized files; the mount
+    // path above is what makes the multi-GB case work.
+    await ffmpeg.writeFile("/input", await fetchFile(file));
+    mountedPath = "/input";
+  }
+  mountedFor = file;
+  return mountedPath;
+}

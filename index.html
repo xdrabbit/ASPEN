@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>ASPEN · Video Captions EN⇄ES</title>
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🎬</text></svg>" />
+  </head>
+  <body>
+    <main id="app">
+      <header class="app-header">
+        <h1>ASPEN</h1>
+        <p class="tagline">
+          Translated captions for any length video · EN⇄ES ·
+          <strong>your video never leaves this device</strong>
+        </p>
+      </header>
+
+      <section class="card" id="setup-card">
+        <label class="field">
+          <span>OpenAI API key <small>(stored only in this browser)</small></span>
+          <input type="password" id="api-key" placeholder="sk-..." autocomplete="off" />
+        </label>
+        <label class="field">
+          <span>Captions language</span>
+          <select id="target-language">
+            <option value="auto" selected>Auto — English video → Spanish captions, Spanish → English</option>
+            <option value="es">Spanish captions</option>
+            <option value="en">English captions</option>
+          </select>
+        </label>
+        <div id="drop-zone" class="drop-zone" tabindex="0" role="button"
+             aria-label="Choose or drop a video file">
+          <span class="drop-icon">🎬</span>
+          <span class="drop-text">Drop a video here, or tap to choose</span>
+          <span class="drop-hint">MP4 / MOV / WebM · any length</span>
+          <input type="file" id="file-input" accept="video/*,.mp4,.mov,.m4v,.webm" hidden />
+        </div>
+        <p class="estimate" id="estimate" hidden></p>
+        <button id="start-btn" class="primary" disabled>Caption this video</button>
+      </section>
+
+      <section class="card" id="progress-card" hidden>
+        <div class="progress-track"><div class="progress-fill" id="progress-fill"></div></div>
+        <p id="status-line" class="status" role="status">Working…</p>
+        <button id="cancel-btn" class="ghost">Cancel</button>
+      </section>
+
+      <section class="card" id="result-card" hidden>
+        <div class="player-wrap">
+          <video id="player" controls playsinline></video>
+          <div id="caption-overlay" class="caption-overlay" aria-live="polite"></div>
+        </div>
+        <div id="warnings" class="warnings" hidden></div>
+        <div class="actions" id="actions">
+          <button data-dl="srt-translation" class="secondary">⬇ SRT (translated)</button>
+          <button data-dl="vtt-translation" class="secondary">⬇ VTT (translated)</button>
+          <button data-dl="srt-original" class="ghost">⬇ SRT (original)</button>
+          <button data-dl="vtt-original" class="ghost">⬇ VTT (original)</button>
+          <button id="share-btn" class="secondary" hidden>📤 Share captions</button>
+          <button id="reset-btn" class="ghost">↩ New video</button>
+        </div>
+      </section>
+
+      <footer class="app-footer">
+        <p>
+          Transcription: whisper-1 · Translation: gpt-4.1 · Audio is extracted in this tab
+          with ffmpeg.wasm; only compressed audio chunks are sent to OpenAI with your key.
+        </p>
+      </footer>
+    </main>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
