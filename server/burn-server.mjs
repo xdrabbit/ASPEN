@@ -1,10 +1,14 @@
-// ASPEN burn server — optional companion for machines with an NVENC-capable
-// GPU (blackbird's RTX 3090). The web app stays standalone; when it can reach
-// this server it offers a GPU burn that runs at hundreds of fps instead of
-// wasm's single-threaded crawl. Zero npm dependencies; plain Node 18+.
+// ASPEN server — serves the built web app (dist/) AND the GPU burn API from
+// one port, so blackbird runs ASPEN as a single systemd unit. The burn API
+// uses NVENC (blackbird's RTX 3090) at hundreds of fps instead of wasm's
+// single-threaded crawl. Zero npm dependencies; plain Node 18+.
 //
-//   node server/burn-server.mjs          # listens on 0.0.0.0:8737
+//   npm run build                        # produce dist/ (once per app change)
+//   node server/burn-server.mjs          # app + API on 0.0.0.0:8737
 //   ASPEN_BURN_PORT=9000 node server/... # custom port
+//
+// The app also runs fine from any static host without this server — the ⚡
+// GPU button simply won't appear.
 //
 // Flow (all CORS-open — this lives on a trusted LAN/Tailscale, same as the
 // rest of blackbird's services):
@@ -18,8 +22,46 @@ import { createWriteStream } from "node:fs";
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, normalize } from "node:path";
+import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
+
+const DIST_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "dist");
+
+const MIME_TYPES = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript",
+  ".css": "text/css",
+  ".wasm": "application/wasm",
+  ".ttf": "font/ttf",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".ico": "image/x-icon",
+  ".map": "application/json"
+};
+
+async function serveStatic(res, pathname) {
+  const rel = pathname === "/" ? "index.html" : pathname.slice(1);
+  const path = normalize(join(DIST_DIR, rel));
+  if (!path.startsWith(DIST_DIR)) {
+    res.writeHead(403).end();
+    return;
+  }
+  const ext = path.slice(path.lastIndexOf("."));
+  const data = await readFile(path).catch(() => null);
+  if (!data) {
+    res.writeHead(404, { "Content-Type": "text/plain" }).end("Not found. Did you run `npm run build`?");
+    return;
+  }
+  res.writeHead(200, {
+    "Content-Type": MIME_TYPES[ext] ?? "application/octet-stream",
+    "Content-Length": data.length,
+    // Vite hashes asset filenames, so assets can cache forever; index.html
+    // must always revalidate or app updates would never reach the phones.
+    "Cache-Control": pathname.startsWith("/assets/") ? "public, max-age=31536000, immutable" : "no-cache"
+  });
+  res.end(data);
+}
 
 const PORT = Number(process.env.ASPEN_BURN_PORT) || 8737;
 const JOB_TTL_MS = 60 * 60 * 1000; // orphaned jobs are reaped after an hour
@@ -225,6 +267,12 @@ const server = createServer(async (req, res) => {
       }
     }
 
+    // Anything that isn't the API is the app itself.
+    if (req.method === "GET") {
+      await serveStatic(res, url.pathname);
+      return;
+    }
+
     json(res, 404, { error: "Not found." });
   } catch (error) {
     json(res, 500, { error: error instanceof Error ? error.message : "Server error." });
@@ -232,5 +280,5 @@ const server = createServer(async (req, res) => {
 });
 
 server.listen(PORT, "0.0.0.0", () => {
-  console.log(`ASPEN burn server on http://0.0.0.0:${PORT} (h264_nvenc)`);
+  console.log(`ASPEN (app + GPU burn API) on http://0.0.0.0:${PORT}`);
 });
