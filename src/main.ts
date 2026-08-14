@@ -82,19 +82,19 @@ async function pickFile(file: File): Promise<void> {
   dropText.textContent = file.name;
   estimateEl.hidden = true;
   refreshStartState();
-  try {
-    selectedDuration = await probeDuration(file);
+  selectedDuration = await probeDuration(file);
+  if (selectedDuration > 0) {
     const minutes = selectedDuration / 60;
     // whisper-1 is $0.006/min; translation is small change next to it.
     const cost = minutes * 0.006;
     estimateEl.textContent =
       `${formatClock(selectedDuration)} · ~${Math.ceil(selectedDuration / CHUNK_SECONDS)} chunk(s) · ` +
       `est. transcription cost ~$${cost < 0.01 ? "0.01" : cost.toFixed(2)}`;
-    estimateEl.hidden = false;
-  } catch {
-    estimateEl.textContent = "Couldn't read a duration — it may not be a playable video file.";
-    estimateEl.hidden = false;
+  } else {
+    estimateEl.textContent =
+      "Couldn't read a duration up front — it will be processed in 20-minute chunks to the end.";
   }
+  estimateEl.hidden = false;
   refreshStartState();
 }
 
@@ -144,27 +144,41 @@ async function run(): Promise<void> {
 
   try {
     const duration = selectedDuration || (await probeDuration(file));
-    const chunkCount = Math.max(1, Math.ceil(duration / CHUNK_SECONDS));
+    // Unknown duration (background-tab probe stall, exotic container): walk
+    // chunk by chunk until extraction runs dry. The cap is a runaway fence —
+    // 120 chunks is 40 hours of video.
+    const chunkCount = duration > 0 ? Math.max(1, Math.ceil(duration / CHUNK_SECONDS)) : 0;
+    const maxChunks = chunkCount || 120;
+    const countLabel = chunkCount ? String(chunkCount) : "?";
 
     // Progress budget: extraction+transcription own 0→0.8, translation 0.8→1.
     const segments: CaptionSegment[] = [];
     let detected = "en";
     let tail = "";
-    for (let i = 0; i < chunkCount; i += 1) {
+    for (let i = 0; i < maxChunks; i += 1) {
       if (cancelled) return void backToSetup();
       const start = i * CHUNK_SECONDS;
-      const baseFrac = (i / chunkCount) * 0.8;
-      setProgress(baseFrac + 0.02, `Extracting audio · part ${i + 1} of ${chunkCount}…`);
-      const audio = await extractAudioChunk(file, start);
+      const baseFrac = (chunkCount ? i / chunkCount : i / (i + 2)) * 0.8;
+      setProgress(baseFrac + 0.02, `Extracting audio · part ${i + 1} of ${countLabel}…`);
+      let audio: Uint8Array | null = null;
+      try {
+        audio = await extractAudioChunk(file, start);
+      } catch (err) {
+        // Seeking past EOF on an unknown-duration file errors out — that IS
+        // the end. A failure on the first chunk is a real error either way.
+        if (i === 0 || chunkCount) throw err;
+        break;
+      }
       if (!audio) {
         if (i === 0) {
           // Same bilingual message as TAOS-LITE: first chunk empty = no audio track.
           throw new Error("No audio track was found in that video. · No se encontró audio en ese video.");
         }
-        continue; // silence in a later window is a gap, not an error
+        if (!chunkCount) break; // unknown duration: an empty window means we're past the end
+        continue; // known duration: silence in a later window is a gap, not an error
       }
       if (cancelled) return void backToSetup();
-      setProgress(baseFrac + 0.4 / chunkCount, `Transcribing · part ${i + 1} of ${chunkCount}…`);
+      setProgress(baseFrac + 0.4 / (chunkCount || 3), `Transcribing · part ${i + 1} of ${countLabel}…`);
       const chunk = await transcribeChunk(apiKey, audio, start, tail);
       if (i === 0) detected = chunk.languageCode;
       tail = chunk.tailText;

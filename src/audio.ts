@@ -43,20 +43,25 @@ export interface AudioChunk {
 /**
  * Read the video's duration without ffmpeg: the <video> element's metadata
  * loader handles MP4/MOV/WebM natively and doesn't touch wasm memory.
+ * Resolves 0 ("unknown") rather than hanging or rejecting — Chrome defers
+ * media loading in background tabs, and an exotic container can stall the
+ * loader; the pipeline handles unknown duration by chunking until the file
+ * runs dry.
  */
 export function probeDuration(file: File): Promise<number> {
-  return new Promise((resolve, reject) => {
+  return new Promise((resolve) => {
     const url = URL.createObjectURL(file);
     const video = document.createElement("video");
+    const finish = (value: number) => {
+      clearTimeout(timer);
+      URL.revokeObjectURL(url);
+      resolve(value);
+    };
+    const timer = setTimeout(() => finish(0), 8000);
     video.preload = "metadata";
-    video.onloadedmetadata = () => {
-      URL.revokeObjectURL(url);
-      resolve(Number.isFinite(video.duration) ? video.duration : 0);
-    };
-    video.onerror = () => {
-      URL.revokeObjectURL(url);
-      reject(new Error("Could not read that file as a video."));
-    };
+    video.muted = true;
+    video.onloadedmetadata = () => finish(Number.isFinite(video.duration) ? video.duration : 0);
+    video.onerror = () => finish(0);
     video.src = url;
   });
 }

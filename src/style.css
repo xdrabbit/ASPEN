@@ -13,6 +13,9 @@
 
 * { box-sizing: border-box; }
 
+/* .card's display:flex would defeat the hidden attribute without this. */
+[hidden] { display: none !important; }
+
 body {
   margin: 0;
   background: var(--bg);
