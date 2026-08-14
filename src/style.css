@@ -160,6 +160,14 @@ button:disabled { opacity: 0.45; cursor: default; }
 
 .actions { display: flex; flex-wrap: wrap; gap: 10px; }
 
+.burn-block {
+  border-top: 1px solid #2a3340;
+  padding-top: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
 .app-footer { color: var(--muted); font-size: 0.8rem; text-align: center; }
 .app-footer p { margin: 0; }
 

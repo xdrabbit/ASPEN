@@ -7,6 +7,8 @@ import { FFmpeg } from "@ffmpeg/ffmpeg";
 import { fetchFile, toBlobURL } from "@ffmpeg/util";
 import coreURL from "@ffmpeg/core?url";
 import wasmURL from "@ffmpeg/core/wasm?url";
+import fontURL from "./assets/DejaVuSans.ttf?url";
+import { parseFfmpegTime } from "./ffmpegLog";
 
 // WHISTLER's proven extraction settings (same as TAOS-LITE /video): 64 kbps
 // mono 16 kHz mp3 is plenty for speech recognition. 20-minute chunks come out
@@ -104,6 +106,111 @@ export async function extractAudioChunk(
   await ffmpeg.deleteFile(outName).catch(() => {});
   if (data.length < 1024) return null;
   return data;
+}
+
+/**
+ * Burn the captions (an SRT string) into the video — a re-encode with libass,
+ * which the ffmpeg.wasm core ships. Output plays anywhere with the captions
+ * always visible; no CC toggle for the recipient to find. Width is capped at
+ * 1280 for encode speed — wasm x264 is single-threaded, expect ~2–5× the
+ * clip's duration. onProgress receives 0..1 derived from ffmpeg's own clock.
+ */
+export async function burnCaptions(
+  file: File,
+  srtText: string,
+  durationSeconds: number,
+  onProgress?: (fraction: number) => void
+): Promise<Uint8Array> {
+  const ffmpeg = await getFFmpeg();
+  const inputPath = await mountInput(ffmpeg, file);
+
+  // libass needs a real font file it can find: bundle DejaVu Sans and point
+  // fontsdir at it. Without this, burned lines silently render as boxes.
+  await ffmpeg.createDir("/fonts").catch(() => {});
+  await ffmpeg.writeFile("/fonts/DejaVuSans.ttf", await fetchFile(fontURL));
+  await ffmpeg.writeFile("/captions.srt", new TextEncoder().encode(srtText));
+
+  const progressHandler = ({ message }: { message: string }) => {
+    const t = parseFfmpegTime(message);
+    if (t !== null && durationSeconds > 0) {
+      onProgress?.(Math.min(1, t / durationSeconds));
+    }
+  };
+  ffmpeg.on("log", progressHandler);
+
+  const outName = "captioned.mp4";
+  try {
+    const code = await ffmpeg.exec([
+      "-hide_banner",
+      "-nostdin",
+      "-i", inputPath,
+      "-vf",
+      "scale=w='min(1280,iw)':h=-2," +
+        "subtitles=f=/captions.srt:fontsdir=/fonts:" +
+        "force_style='FontName=DejaVu Sans,Outline=1,Shadow=0'",
+      "-c:v", "libx264",
+      "-preset", "ultrafast",
+      "-crf", "23",
+      "-pix_fmt", "yuv420p",
+      // Always re-encode audio: cheap, and sidesteps copy-incompatible codecs.
+      "-c:a", "aac",
+      "-b:a", "128k",
+      "-y",
+      outName
+    ]);
+    if (code !== 0) {
+      throw new Error(`ffmpeg exited with code ${code} burning captions.`);
+    }
+    const data = (await ffmpeg.readFile(outName)) as Uint8Array;
+    if (data.length < 1024) {
+      throw new Error("The captioned video came out empty.");
+    }
+    return data;
+  } finally {
+    ffmpeg.off("log", progressHandler);
+    await ffmpeg.deleteFile(outName).catch(() => {});
+    await ffmpeg.deleteFile("/captions.srt").catch(() => {});
+  }
+}
+
+/**
+ * Pull a single frame out of a produced video as PNG — lets the app (and its
+ * tests) verify a burn visually without <video>, which Chrome defers loading
+ * in background tabs.
+ */
+export async function extractFrame(videoBytes: Uint8Array, atSeconds: number): Promise<Uint8Array> {
+  const ffmpeg = await getFFmpeg();
+  await ffmpeg.writeFile("/frame-src.mp4", videoBytes);
+  try {
+    const code = await ffmpeg.exec([
+      "-hide_banner", "-nostdin",
+      "-ss", String(atSeconds),
+      "-i", "/frame-src.mp4",
+      "-frames:v", "1",
+      "-y", "/frame.png"
+    ]);
+    if (code !== 0) throw new Error(`ffmpeg exited with code ${code} extracting a frame.`);
+    return (await ffmpeg.readFile("/frame.png")) as Uint8Array;
+  } finally {
+    await ffmpeg.deleteFile("/frame-src.mp4").catch(() => {});
+    await ffmpeg.deleteFile("/frame.png").catch(() => {});
+  }
+}
+
+/**
+ * Hard-cancel whatever ffmpeg is doing by killing the worker. The next call
+ * to any extraction/burn re-loads a fresh instance (and re-mounts the input).
+ */
+export function terminateFfmpeg(): void {
+  if (!ffmpegSingleton) return;
+  try {
+    ffmpegSingleton.terminate();
+  } catch {
+    /* already dead */
+  }
+  ffmpegSingleton = null;
+  mountedFor = null;
+  mountedPath = "";
 }
 
 // Mount (or fall back to copying) the input file once per FFmpeg instance.

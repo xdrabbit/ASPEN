@@ -4,7 +4,7 @@
 // translate in batches (gpt-4.1) → SRT/VTT downloads + overlay preview.
 
 import "./style.css";
-import { CHUNK_SECONDS, extractAudioChunk, probeDuration } from "./audio";
+import { burnCaptions, CHUNK_SECONDS, extractAudioChunk, probeDuration, terminateFfmpeg } from "./audio";
 import { toSrt, toVtt, type CaptionSegment } from "./captions";
 import { getLanguageLabel, LANGUAGE_LABELS } from "./prompts";
 import { transcribeChunk, translateSegments } from "./openai";
@@ -37,6 +37,16 @@ const actionsEl = $<HTMLDivElement>("#actions");
 const shareBtn = $<HTMLButtonElement>("#share-btn");
 const resetBtn = $<HTMLButtonElement>("#reset-btn");
 
+const burnBtn = $<HTMLButtonElement>("#burn-btn");
+const burnEstimate = $<HTMLParagraphElement>("#burn-estimate");
+const burnTrack = $<HTMLDivElement>("#burn-track");
+const burnFill = $<HTMLDivElement>("#burn-fill");
+const burnStatus = $<HTMLParagraphElement>("#burn-status");
+const burnActions = $<HTMLDivElement>("#burn-actions");
+const burnDownload = $<HTMLButtonElement>("#burn-download");
+const burnShare = $<HTMLButtonElement>("#burn-share");
+const burnCancel = $<HTMLButtonElement>("#burn-cancel");
+
 let selectedFile: File | null = null;
 let selectedDuration = 0;
 let cancelled = false;
@@ -45,6 +55,8 @@ let result: {
   sameLanguage: boolean;
   baseName: string;
 } | null = null;
+let burnedBlob: Blob | null = null;
+let burning = false;
 
 // --- setup form ------------------------------------------------------------
 
@@ -237,6 +249,7 @@ function showResult(file: File, warnings: string[]): void {
 
   player.src = URL.createObjectURL(file);
   installOverlay();
+  resetBurnUi();
 
   warningsEl.hidden = warnings.length === 0;
   warningsEl.innerHTML = "";
@@ -307,6 +320,105 @@ shareBtn.addEventListener("click", async () => {
       await navigator.share({ files: [shareFile], title: srt.name });
     } else {
       await navigator.share({ title: srt.name, text: srt.text.slice(0, 20000) });
+    }
+  } catch {
+    /* user dismissed the sheet — not an error */
+  }
+});
+
+// --- burned-in shareable video ---------------------------------------------
+
+function resetBurnUi(): void {
+  burnedBlob = null;
+  burning = false;
+  burnBtn.hidden = false;
+  burnBtn.disabled = false;
+  burnTrack.hidden = true;
+  burnFill.style.width = "0%";
+  burnStatus.hidden = true;
+  burnStatus.classList.remove("error");
+  burnActions.hidden = true;
+  burnCancel.hidden = true;
+  const dur = videoDuration();
+  // wasm x264 is single-threaded: warn honestly. ~2–5× realtime at ≤720p...
+  // a feature for clips, not feature films.
+  burnEstimate.textContent = dur
+    ? `Re-encodes the video with captions rendered on top — expect roughly ${formatClock(dur * 2)}–${formatClock(dur * 5)} of processing. Best for clips; the tab must stay open.`
+    : "Re-encodes the video with captions rendered on top. Best for clips; the tab must stay open.";
+}
+
+function videoDuration(): number {
+  if (Number.isFinite(player.duration) && player.duration > 0) return player.duration;
+  if (selectedDuration > 0) return selectedDuration;
+  const last = result?.segments[result.segments.length - 1];
+  return last ? last.end : 0;
+}
+
+burnBtn.addEventListener("click", () => void runBurn());
+burnCancel.addEventListener("click", () => {
+  if (!burning) return;
+  terminateFfmpeg(); // hard-kill the worker; burnCaptions() rejects promptly
+  burnStatus.textContent = "Cancelled.";
+  burnStatus.hidden = false;
+});
+
+async function runBurn(): Promise<void> {
+  if (!result || !selectedFile || burning) return;
+  burning = true;
+  burnBtn.disabled = true;
+  burnBtn.hidden = true;
+  burnTrack.hidden = false;
+  burnCancel.hidden = false;
+  burnStatus.hidden = false;
+  burnStatus.classList.remove("error");
+  burnStatus.textContent = "Burning captions… 0%";
+  try {
+    const srt = toSrt(result.segments, "translation");
+    const bytes = await burnCaptions(selectedFile, srt, videoDuration(), (fraction) => {
+      burnFill.style.width = `${Math.round(fraction * 100)}%`;
+      burnStatus.textContent = `Burning captions… ${Math.round(fraction * 100)}%`;
+    });
+    burnedBlob = new Blob([bytes.slice().buffer as ArrayBuffer], { type: "video/mp4" });
+    burnFill.style.width = "100%";
+    burnStatus.textContent = `Done — ${(burnedBlob.size / (1024 * 1024)).toFixed(1)} MB.`;
+    burnActions.hidden = false;
+    burnShare.hidden = typeof navigator.share !== "function";
+  } catch (error) {
+    if (burnStatus.textContent !== "Cancelled.") {
+      burnStatus.textContent =
+        error instanceof Error ? error.message : "Burning the captions failed.";
+      burnStatus.classList.add("error");
+      burnStatus.hidden = false;
+    }
+    burnBtn.hidden = false;
+    burnBtn.disabled = false;
+  } finally {
+    burning = false;
+    burnTrack.hidden = burnedBlob === null;
+    burnCancel.hidden = true;
+  }
+}
+
+function burnedFileName(): string {
+  return `${result?.baseName ?? "video"}.captioned.mp4`;
+}
+
+burnDownload.addEventListener("click", () => {
+  if (!burnedBlob) return;
+  const url = URL.createObjectURL(burnedBlob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = burnedFileName();
+  a.click();
+  URL.revokeObjectURL(url);
+});
+
+burnShare.addEventListener("click", async () => {
+  if (!burnedBlob) return;
+  const file = new File([burnedBlob], burnedFileName(), { type: "video/mp4" });
+  try {
+    if (navigator.canShare?.({ files: [file] })) {
+      await navigator.share({ files: [file], title: burnedFileName() });
     }
   } catch {
     /* user dismissed the sheet — not an error */

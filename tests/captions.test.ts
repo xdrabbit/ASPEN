@@ -64,6 +64,17 @@ describe("batchSegments", () => {
   });
 });
 
+describe("parseFfmpegTime", () => {
+  it("reads the encode position from a progress line", async () => {
+    const { parseFfmpegTime } = await import("../src/ffmpegLog");
+    expect(
+      parseFfmpegTime("frame=  100 fps= 25 q=23.0 size=  256kB time=01:02:03.45 bitrate= 349.5kbits/s")
+    ).toBeCloseTo(3723.45);
+    expect(parseFfmpegTime("size=      48kB time=00:00:06.04 bitrate=  65.3kbits/s")).toBeCloseTo(6.04);
+    expect(parseFfmpegTime("Stream #0:0: Video: h264")).toBeNull();
+  });
+});
+
 describe("whisperLanguageToCode", () => {
   it("maps names and falls back to en", () => {
     expect(whisperLanguageToCode("Spanish")).toBe("es");

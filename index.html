@@ -60,6 +60,17 @@
           <button id="share-btn" class="secondary" hidden>📤 Share captions</button>
           <button id="reset-btn" class="ghost">↩ New video</button>
         </div>
+        <div class="burn-block" id="burn-block">
+          <button id="burn-btn" class="primary">🎞 Make a shareable video (captions burned in)</button>
+          <p class="estimate" id="burn-estimate"></p>
+          <div class="progress-track" id="burn-track" hidden><div class="progress-fill" id="burn-fill"></div></div>
+          <p id="burn-status" class="status" hidden></p>
+          <div class="actions" id="burn-actions" hidden>
+            <button id="burn-download" class="secondary">⬇ Save video</button>
+            <button id="burn-share" class="secondary" hidden>📤 Share video</button>
+          </div>
+          <button id="burn-cancel" class="ghost" hidden>Cancel</button>
+        </div>
       </section>
 
       <footer class="app-footer">
