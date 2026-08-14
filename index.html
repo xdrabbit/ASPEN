@@ -38,6 +38,10 @@
         </div>
         <p class="estimate" id="estimate" hidden></p>
         <button id="start-btn" class="primary" disabled>Caption this video</button>
+        <button id="load-srt-btn" class="ghost" disabled>
+          📄 Already have captions? Load an .srt (skips transcription)
+        </button>
+        <input type="file" id="srt-input" accept=".srt,.vtt,text/plain" hidden />
       </section>
 
       <section class="card" id="progress-card" hidden>
@@ -61,6 +65,7 @@
           <button id="reset-btn" class="ghost">↩ New video</button>
         </div>
         <div class="burn-block" id="burn-block">
+          <button id="gpu-burn-btn" class="primary" hidden>⚡ Burn on blackbird GPU (fast)</button>
           <button id="burn-btn" class="primary">🎞 Make a shareable video (captions burned in)</button>
           <p class="estimate" id="burn-estimate"></p>
           <div class="progress-track" id="burn-track" hidden><div class="progress-fill" id="burn-fill"></div></div>

@@ -27,6 +27,27 @@ npm run build      # static build in dist/ — host anywhere, no server needed
 npm test           # caption-format fence (ported from TAOS-LITE)
 ```
 
+## Optional: GPU burn server (blackbird's 3090)
+
+The in-tab burn is private but slow (single-threaded wasm x264, ~2–5× the
+clip's length). If the machine serving the app has an NVENC-capable GPU:
+
+```bash
+npm run burn-server   # listens on 0.0.0.0:8737
+```
+
+When the app can reach `http://<same-host>:8737/health` it offers
+**⚡ Burn on blackbird GPU** — the video hops across the LAN to the server,
+encodes with `h264_nvenc` at hundreds of fps (1080p cap instead of wasm's
+720p), and comes back in seconds. Zero npm dependencies; needs system
+`ffmpeg` + `ffprobe` with nvenc support.
+
+## Re-burning without re-transcribing
+
+**📄 Load an .srt** on the start screen pairs a video with previously saved
+captions and jumps straight to the preview/burn step — no API key, no
+whisper cost. Save your SRT downloads; they're the reusable artifact.
+
 ## Costs (your OpenAI key)
 
 - Transcription: whisper-1 at $0.006/min → a 2-hour video ≈ $0.72

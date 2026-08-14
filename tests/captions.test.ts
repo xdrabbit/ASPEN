@@ -6,6 +6,7 @@ import {
   batchSegments,
   formatSrtTimestamp,
   formatVttTimestamp,
+  parseSrt,
   toSrt,
   toVtt,
   whisperLanguageToCode,
@@ -61,6 +62,26 @@ describe("batchSegments", () => {
     const texts = Array.from({ length: 130 }, () => "hi");
     const batches = batchSegments(texts, 4000, 60);
     expect(batches.map((b) => b.texts.length)).toEqual([60, 60, 10]);
+  });
+});
+
+describe("parseSrt", () => {
+  it("round-trips what toSrt writes", () => {
+    const parsed = parseSrt(toSrt(segments));
+    expect(parsed.length).toBe(2);
+    expect(parsed[0]).toMatchObject({ start: 0, end: 2.5, text: "Hola." });
+    expect(parsed[1].start).toBeCloseTo(3661.25);
+  });
+  it("tolerates missing index lines, CRLF, and dot timestamps", () => {
+    const raw = "00:00:01.500 --> 00:00:03.000\r\nHola\r\n\r\n2\r\n00:00:04,000 --> 00:00:05,000\r\nAdiós\r\n";
+    const parsed = parseSrt(raw);
+    expect(parsed.length).toBe(2);
+    expect(parsed[0]).toMatchObject({ text: "Hola" });
+    expect(parsed[0].start).toBeCloseTo(1.5);
+    expect(parsed[1].text).toBe("Adiós");
+  });
+  it("skips malformed blocks instead of failing", () => {
+    expect(parseSrt("garbage\n\n1\n00:00:01,000 --> 00:00:02,000\nOk\n")).toHaveLength(1);
   });
 });
 

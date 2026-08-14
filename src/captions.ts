@@ -142,6 +142,45 @@ export function batchSegments(
   return batches;
 }
 
+// ---------------------------------------------------------------------------
+// SRT import — lets a saved caption file skip the whole transcription pipeline
+// (e.g. re-burning a video on the GPU without paying whisper twice).
+
+const SRT_TIME_LINE =
+  /(\d{1,2}):(\d{2}):(\d{2})[,.](\d{1,3})\s*-->\s*(\d{1,2}):(\d{2}):(\d{2})[,.](\d{1,3})/;
+
+function srtTimeToSeconds(h: string, m: string, s: string, ms: string): number {
+  return Number(h) * 3600 + Number(m) * 60 + Number(s) + Number(ms.padEnd(3, "0")) / 1000;
+}
+
+/**
+ * Parse an SRT (or SRT-ish — VTT timestamps with dots also match) file into
+ * segments. Cue index lines are optional; malformed blocks are skipped rather
+ * than failing the file. Text lands in `text` so both caption tracks and the
+ * burn path render it as-is.
+ */
+export function parseSrt(raw: string): CaptionSegment[] {
+  const segments: CaptionSegment[] = [];
+  const blocks = raw.replace(/\r\n/g, "\n").replace(/^﻿/, "").split(/\n{2,}/);
+  for (const block of blocks) {
+    const lines = block.split("\n");
+    const timeIdx = lines.findIndex((l) => SRT_TIME_LINE.test(l));
+    if (timeIdx === -1) continue;
+    const m = SRT_TIME_LINE.exec(lines[timeIdx])!;
+    const text = lines
+      .slice(timeIdx + 1)
+      .join("\n")
+      .trim();
+    if (!text || text === "WEBVTT") continue;
+    segments.push({
+      start: srtTimeToSeconds(m[1], m[2], m[3], m[4]),
+      end: srtTimeToSeconds(m[5], m[6], m[7], m[8]),
+      text
+    });
+  }
+  return segments.sort((a, b) => a.start - b.start);
+}
+
 // Whisper's verbose_json reports the detected language as a lowercase English
 // name ("english", "spanish"). Map onto codes; unknown names fall back to
 // English so the auto direction rule stays sane.

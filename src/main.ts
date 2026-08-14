@@ -5,7 +5,8 @@
 
 import "./style.css";
 import { burnCaptions, CHUNK_SECONDS, extractAudioChunk, probeDuration, terminateFfmpeg } from "./audio";
-import { toSrt, toVtt, type CaptionSegment } from "./captions";
+import { parseSrt, toSrt, toVtt, type CaptionSegment } from "./captions";
+import { gpuBurn, probeBurnServer } from "./gpu";
 import { getLanguageLabel, LANGUAGE_LABELS } from "./prompts";
 import { transcribeChunk, translateSegments } from "./openai";
 
@@ -37,6 +38,9 @@ const actionsEl = $<HTMLDivElement>("#actions");
 const shareBtn = $<HTMLButtonElement>("#share-btn");
 const resetBtn = $<HTMLButtonElement>("#reset-btn");
 
+const loadSrtBtn = $<HTMLButtonElement>("#load-srt-btn");
+const srtInput = $<HTMLInputElement>("#srt-input");
+const gpuBurnBtn = $<HTMLButtonElement>("#gpu-burn-btn");
 const burnBtn = $<HTMLButtonElement>("#burn-btn");
 const burnEstimate = $<HTMLParagraphElement>("#burn-estimate");
 const burnTrack = $<HTMLDivElement>("#burn-track");
@@ -112,7 +116,30 @@ async function pickFile(file: File): Promise<void> {
 
 function refreshStartState(): void {
   startBtn.disabled = !(selectedFile && apiKeyInput.value.trim().startsWith("sk-"));
+  // SRT import needs no API key — nothing goes to OpenAI on that path.
+  loadSrtBtn.disabled = !selectedFile;
 }
+
+// --- SRT import: video + saved captions, straight to the result card -------
+
+loadSrtBtn.addEventListener("click", () => srtInput.click());
+srtInput.addEventListener("change", async () => {
+  const srtFile = srtInput.files?.[0];
+  srtInput.value = "";
+  if (!srtFile || !selectedFile) return;
+  const segments = parseSrt(await srtFile.text());
+  if (segments.length === 0) {
+    estimateEl.textContent = "No cues found in that file — is it really an SRT/VTT?";
+    estimateEl.hidden = false;
+    return;
+  }
+  result = {
+    segments,
+    sameLanguage: true, // imported captions are shown as-is; no translation pass
+    baseName: selectedFile.name.replace(/\.[^.]+$/, "") || "captions"
+  };
+  showResult(selectedFile, []);
+});
 
 // --- pipeline ----------------------------------------------------------------
 
@@ -333,6 +360,13 @@ function resetBurnUi(): void {
   burning = false;
   burnBtn.hidden = false;
   burnBtn.disabled = false;
+  gpuBurnBtn.hidden = true;
+  gpuBurnBtn.disabled = false;
+  // Offer the GPU path only when the companion server answers (same host the
+  // app is served from, port 8737 — see server/burn-server.mjs).
+  void probeBurnServer().then((ok) => {
+    if (ok && result) gpuBurnBtn.hidden = false;
+  });
   burnTrack.hidden = true;
   burnFill.style.width = "0%";
   burnStatus.hidden = true;
@@ -355,6 +389,42 @@ function videoDuration(): number {
 }
 
 burnBtn.addEventListener("click", () => void runBurn());
+gpuBurnBtn.addEventListener("click", () => void runGpuBurn());
+
+async function runGpuBurn(): Promise<void> {
+  if (!result || !selectedFile || burning) return;
+  burning = true;
+  gpuBurnBtn.disabled = true;
+  burnBtn.hidden = true;
+  burnTrack.hidden = false;
+  burnStatus.hidden = false;
+  burnStatus.classList.remove("error");
+  burnStatus.textContent = "Sending to blackbird…";
+  try {
+    const srt = toSrt(result.segments, "translation");
+    burnedBlob = await gpuBurn(selectedFile, srt, ({ phase, fraction }) => {
+      const pct = Math.round(fraction * 100);
+      burnFill.style.width = `${pct}%`;
+      burnStatus.textContent =
+        phase === "uploading" ? `Uploading to blackbird… ${pct}%` : `Encoding on the 3090… ${pct}%`;
+    });
+    burnFill.style.width = "100%";
+    burnStatus.textContent = `Done — ${(burnedBlob.size / (1024 * 1024)).toFixed(1)} MB.`;
+    burnActions.hidden = false;
+    burnShare.hidden = typeof navigator.share !== "function";
+    gpuBurnBtn.hidden = true;
+  } catch (error) {
+    burnStatus.textContent =
+      (error instanceof Error ? error.message : "GPU burn failed.") +
+      " — the in-tab burn below still works.";
+    burnStatus.classList.add("error");
+    gpuBurnBtn.disabled = false;
+    burnBtn.hidden = false;
+  } finally {
+    burning = false;
+    burnTrack.hidden = burnedBlob === null;
+  }
+}
 burnCancel.addEventListener("click", () => {
   if (!burning) return;
   terminateFfmpeg(); // hard-kill the worker; burnCaptions() rejects promptly
